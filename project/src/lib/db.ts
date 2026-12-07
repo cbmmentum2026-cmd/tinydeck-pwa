@@ -121,15 +121,21 @@ const DEFAULT_SETTINGS: Settings = {
   autoSync: true,
   streak: 0,
   xp: 0,
+  supabaseUrl: 'https://nmjnmuoduxirhtwgmeww.supabase.co',
+  supabaseKey: 'sb_publishable_pj0iavvhydtdPV3SS-Dw5w_Rpj6Ynj3',
+  profileId: 'piping-main',
+  lastCloudSyncAt: 0,
 };
 
 export async function getSettings(): Promise<Settings> {
-  const s = await tx<Settings | undefined>('settings', 'readonly', (st) => st.get('app'));
-  return s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS };
-}
-
-export async function saveSettings(s: Settings): Promise<void> {
-  await tx('settings', 'readwrite', (st) => st.put(s));
+  const s = await tx<Settings>('settings', 'readonly', (st) => st.get('app'));
+  const merged = s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS };
+  return {
+    ...merged,
+    supabaseUrl: merged.supabaseUrl || DEFAULT_SETTINGS.supabaseUrl,
+    supabaseKey: merged.supabaseKey || DEFAULT_SETTINGS.supabaseKey,
+    profileId: merged.profileId || DEFAULT_SETTINGS.profileId,
+  };
 }
 
 // ---------- Backup ----------
