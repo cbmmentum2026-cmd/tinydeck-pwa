@@ -45,12 +45,17 @@ export interface DailyStat {
 export interface Settings {
   key: 'app';
   sheetsCsvUrl: string;
+  scoreSyncUrl?: string;
   lastSyncAt?: number;
+  lastScoreSyncAt?: number;
   autoSync: boolean;
   lastStudyDate?: string; // YYYY-MM-DD, for streak
   streak: number;
   xp: number;
 }
+
+export const DEFAULT_SHEETS_CSV_URL =
+  'https://docs.google.com/spreadsheets/d/e/2PACX-1vSKj3egDKkW_Kr7wcZ61v2T-PcjqYZmbo5_p_4rf4pKuSnwLg8xuK7Rkz6z-vyTBEAJjGaqqSvhnQ9H/pub?gid=0&single=true&output=csv';
 
 export type ChallengeType = 'flip' | 'mc-text' | 'mc-image-to-name' | 'mc-name-to-image' | 'recall';
 
