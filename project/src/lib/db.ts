@@ -1,4 +1,5 @@
 import type { Card, DailyStat, ImageBlob, Settings } from './types';
+import { DEFAULT_SHEETS_CSV_URL } from './types';
 
 const DB_NAME = 'tinycards-db';
 const DB_VERSION = 1;
@@ -33,7 +34,7 @@ export function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-function tx<T>(storeName: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
+export function tx<T>(storeName: string, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T> | void): Promise<T> {
   return openDb().then(
     (db) =>
       new Promise<T>((resolve, reject) => {
@@ -54,6 +55,7 @@ export async function putCard(card: Card): Promise<void> {
 }
 
 export async function putCards(cards: Card[]): Promise<void> {
+  if (cards.length === 0) return;
   await openDb().then(
     (db) =>
       new Promise<void>((resolve, reject) => {
@@ -117,25 +119,24 @@ export async function getAllStats(): Promise<DailyStat[]> {
 
 const DEFAULT_SETTINGS: Settings = {
   key: 'app',
-  sheetsCsvUrl: '',
+  sheetsCsvUrl: DEFAULT_SHEETS_CSV_URL,
+  scoreSyncUrl: '',
   autoSync: true,
   streak: 0,
   xp: 0,
-  supabaseUrl: 'https://nmjnmuoduxirhtwgmeww.supabase.co',
-  supabaseKey: 'sb_publishable_pj0iavvhydtdPV3SS-Dw5w_Rpj6Ynj3',
-  profileId: 'piping-main',
-  lastCloudSyncAt: 0,
 };
 
 export async function getSettings(): Promise<Settings> {
-  const s = await tx<Settings>('settings', 'readonly', (st) => st.get('app'));
+  const s = await tx<Settings | undefined>('settings', 'readonly', (st) => st.get('app'));
   const merged = s ? { ...DEFAULT_SETTINGS, ...s } : { ...DEFAULT_SETTINGS };
-  return {
-    ...merged,
-    supabaseUrl: merged.supabaseUrl || DEFAULT_SETTINGS.supabaseUrl,
-    supabaseKey: merged.supabaseKey || DEFAULT_SETTINGS.supabaseKey,
-    profileId: merged.profileId || DEFAULT_SETTINGS.profileId,
-  };
+  if (!merged.sheetsCsvUrl || !merged.sheetsCsvUrl.trim()) {
+    merged.sheetsCsvUrl = DEFAULT_SHEETS_CSV_URL;
+  }
+  return merged;
+}
+
+export async function saveSettings(s: Settings): Promise<void> {
+  await tx('settings', 'readwrite', (st) => st.put(s));
 }
 
 // ---------- Backup ----------
