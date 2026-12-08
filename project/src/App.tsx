@@ -1,4 +1,3 @@
-import { syncProgressWithSupabase } from '@/lib/supabaseSync';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   Layers,
@@ -14,7 +13,7 @@ import {
   Target,
 } from 'lucide-react';
 import type { Card, DeckInfo } from '@/lib/types';
-import { MAX_STRENGTH } from '@/lib/types';
+import { DEFAULT_SHEETS_CSV_URL, MAX_STRENGTH } from '@/lib/types';
 import { getAllCards, getSettings } from '@/lib/db';
 import { deckMasteryPct, masteryLevel, pickWeakest } from '@/lib/srs';
 import { DeckCard } from '@/components/DeckCard';
@@ -56,13 +55,16 @@ export default function App() {
     };
   }, [refresh]);
 
-  // Silent auto-sync when online
+  // Silent auto-sync when online (and immediately on a fresh device with 0 cards)
   useEffect(() => {
-    if (!settings?.autoSync || !settings.sheetsCsvUrl || !online || syncing) return;
-    if (settings.lastSyncAt && Date.now() - settings.lastSyncAt < 5 * 60 * 1000) return;
+    const sheetUrl = (settings?.sheetsCsvUrl || DEFAULT_SHEETS_CSV_URL).trim();
+    if (!settings?.autoSync || !sheetUrl || !online || syncing) return;
+    const isEmptyDevice = cards.length === 0;
+    const isStale = !settings.lastSyncAt || Date.now() - settings.lastSyncAt >= 5 * 60 * 1000;
+    if (!isEmptyDevice && !isStale) return;
     doSync(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [online, settings?.autoSync, settings?.sheetsCsvUrl]);
+  }, [online, settings?.autoSync, settings?.sheetsCsvUrl, settings?.lastSyncAt, cards.length]);
 
   const decks = useMemo<DeckInfo[]>(() => {
     const map = new Map<string, DeckInfo>();
@@ -97,21 +99,24 @@ export default function App() {
   );
 
   async function doSync(silent: boolean) {
-    if (!settings?.sheetsCsvUrl) {
+    const sheetUrl = (settings?.sheetsCsvUrl || DEFAULT_SHEETS_CSV_URL).trim();
+    if (!sheetUrl) {
       if (!silent) setSyncMsg('Add a Google Sheets CSV URL in Settings first.');
       return;
     }
     setSyncing(true);
     if (!silent) setSyncMsg('Syncing...');
     try {
-      const csv = await fetchCsv(settings.sheetsCsvUrl);
+      const csv = await fetchCsv(sheetUrl);
       const res = await syncFromCsv(csv, (m) => !silent && setSyncMsg(m));
       await refresh();
       setSyncMsg(
         `Synced: ${res.added} new, ${res.updated} updated, ${res.imagesCached} images cached`
       );
     } catch (e) {
-      setSyncMsg(`Sync failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+      if (!silent) {
+        setSyncMsg(`Sync failed: ${e instanceof Error ? e.message : 'unknown error'}`);
+      }
     } finally {
       setSyncing(false);
       setTimeout(() => setSyncMsg(null), 6000);
@@ -264,7 +269,9 @@ export default function App() {
                 <Layers size={32} className="mx-auto text-slate-300 mb-2" />
                 <p className="font-semibold text-slate-700">No cards yet</p>
                 <p className="text-sm text-slate-500 mt-1">
-                  Sync a Google Sheet from Settings, or tap “Card” to create your first one.
+                  {online
+                    ? 'Fetching your Piping & P&ID Master Deck...'
+                    : 'Connect online to pull your deck, or tap “Card” to create one.'}
                 </p>
               </div>
             ) : (
