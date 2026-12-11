@@ -170,7 +170,17 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
           </div>
         )}
         {challenge.type === 'flip' && (
-          <FlipCard challenge={challenge} flipped={flipped || answered !== null} onFlip={() => setFlipped(true)} onGrade={grade} profile={profile} />
+          <div className="flex-1 flex flex-col">
+            <FlipCard challenge={challenge} flipped={flipped || answered !== null} onFlip={() => setFlipped(true)} onGrade={grade} profile={profile} />
+            {answered !== null && (
+              <button
+                onClick={next}
+                className="mt-4 w-full bg-brand-500 text-white font-bold rounded-2xl py-3.5 active:bg-brand-600"
+              >
+                Continue
+              </button>
+            )}
+          </div>
         )}
 
         {challenge.type === 'recall' && (
