@@ -1,5 +1,5 @@
 import { Play } from 'lucide-react';
-import type { Card, DeckInfo } from '@/lib/types';
+import type { Card, DeckInfo, ProfileId } from '@/lib/types';
 import { CardImage } from '@/components/CardImage';
 
 interface Props {
@@ -7,6 +7,7 @@ interface Props {
   cards: Card[];
   mastery: number; // 0-100
   onStudy: () => void;
+  profile?: ProfileId;
 }
 
 function MasteryRing({ pct }: { pct: number }) {
@@ -35,7 +36,7 @@ function MasteryRing({ pct }: { pct: number }) {
   );
 }
 
-export function DeckCard({ deck, cards, mastery, onStudy }: Props) {
+export function DeckCard({ deck, cards, mastery, onStudy, profile }: Props) {
   const due = cards.filter((c) => c.dueAt <= Date.now()).length;
   const preview = cards.find((c) => c.frontImage || c.backImage);
 
@@ -44,7 +45,7 @@ export function DeckCard({ deck, cards, mastery, onStudy }: Props) {
       <div className="flex items-center gap-3 p-4">
         {preview ? (
           <div className="w-[52px] h-[52px] rounded-xl overflow-hidden bg-slate-100 shrink-0">
-            <CardImage src={preview.frontImage || preview.backImage} className="w-full h-full object-cover" />
+            <CardImage src={preview.frontImage || preview.backImage} className="w-full h-full object-cover" profile={profile} />
           </div>
         ) : null}
         <div className="flex-1 min-w-0">

@@ -160,13 +160,13 @@ export async function syncFromCsv(
     if (c.frontImage && looksLikeUrl(c.frontImage)) imageUrls.add(c.frontImage);
     if (c.backImage && looksLikeUrl(c.backImage)) imageUrls.add(c.backImage);
   }
-  let cached = 0;
+   let cached = 0;
   for (const url of imageUrls) {
     try {
       const key = hashKey(url);
       const blob = await fetchImageAsBlob(url);
       if (blob) {
-        await putImage({ key, blob, url, fetchedAt: Date.now() });
+        await putImage({ key, blob, url, fetchedAt: Date.now() }, profile);
         cached++;
       }
     } catch {

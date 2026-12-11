@@ -1,18 +1,43 @@
 import type { Card, DailyStat, ImageBlob, ProfileReviewRecord, ProfileId, ReviewState, Settings, StoredDailyStat } from './types';
 import { DEFAULT_SHEETS_CSV_URL } from './types';
-import { getActiveProfile, isProfileId } from './profile';
+import { getActiveProfile, isProfileId, PROFILES } from './profile';
 
 const DB_NAME = 'tinycards-db';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+function cardsStoreName(profile: ProfileId): string {
+  return `cards_${profile}`;
+}
+
+function imagesStoreName(profile: ProfileId): string {
+  return `images_${profile}`;
+}
 
 export function openDb(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
+      req.onupgradeneeded = (event) => {
         const db = req.result;
+        const oldVersion = event.oldVersion;
+
+        // Create profile-specific cards and images stores
+        for (const profile of PROFILES) {
+          const cStore = cardsStoreName(profile);
+          const iStore = imagesStoreName(profile);
+          if (!db.objectStoreNames.contains(cStore)) {
+            const s = db.createObjectStore(cStore, { keyPath: 'id' });
+            s.createIndex('deck', 'deck');
+            s.createIndex('dueAt', 'dueAt');
+          }
+          if (!db.objectStoreNames.contains(iStore)) {
+            db.createObjectStore(iStore, { keyPath: 'key' });
+          }
+        }
+
+        // Legacy stores (for migration)
         if (!db.objectStoreNames.contains('cards')) {
           const s = db.createObjectStore('cards', { keyPath: 'id' });
           s.createIndex('deck', 'deck');
@@ -21,6 +46,7 @@ export function openDb(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('images')) {
           db.createObjectStore('images', { keyPath: 'key' });
         }
+
         if (!db.objectStoreNames.contains('stats')) {
           db.createObjectStore('stats', { keyPath: 'date' });
         }
@@ -32,6 +58,14 @@ export function openDb(): Promise<IDBDatabase> {
         }
         if (!db.objectStoreNames.contains('profileStats')) {
           db.createObjectStore('profileStats', { keyPath: 'key' });
+        }
+
+        // Migration from v2 to v3: move legacy cards/images to CB profile store
+        if (oldVersion < 3) {
+          const txn = event.target?.transaction;
+          if (txn) {
+            // Migration will be handled in ensureMigrated() after DB opens
+          }
         }
       };
       req.onsuccess = () => resolve(req.result);
@@ -113,14 +147,31 @@ function ensureMigrated(): Promise<void> {
 }
 
 async function doMigrate(): Promise<void> {
-  const [rawCards, rawReviews, rawStats, rawProfileStats, legacySettings, profileSettingsList] = await Promise.all([
+  const [rawCards, rawImages, rawReviews, rawStats, rawProfileStats, legacySettings, profileSettingsList] = await Promise.all([
     tx<Card[]>('cards', 'readonly', (s) => s.getAll()),
+    tx<ImageBlob[]>('images', 'readonly', (s) => s.getAll()),
     tx<ProfileReviewRecord[]>('reviews', 'readonly', (s) => s.getAll()),
     tx<DailyStat[]>('stats', 'readonly', (s) => s.getAll()),
     tx<StoredDailyStat[]>('profileStats', 'readonly', (s) => s.getAll()),
     tx<Settings | undefined>('settings', 'readonly', (s) => s.get('app')),
     tx<Settings[]>('settings', 'readonly', (s) => s.getAll()),
   ]);
+
+  // Migrate legacy cards to CB profile store
+  const cbCardsStore = cardsStoreName('CB');
+  if (rawCards.length > 0) {
+    await tx(cbCardsStore, 'readwrite', (s) => {
+      for (const card of rawCards) s.put(card);
+    });
+  }
+
+  // Migrate legacy images to CB profile store
+  const cbImagesStore = imagesStoreName('CB');
+  if (rawImages.length > 0) {
+    await tx(cbImagesStore, 'readwrite', (s) => {
+      for (const img of rawImages) s.put(img);
+    });
+  }
 
   const existingReviewKeys = new Set(rawReviews.map((r) => r.key));
   const reviewRows: ProfileReviewRecord[] = [];
@@ -228,8 +279,8 @@ export async function putCards(cards: Card[], profile?: ProfileId): Promise<void
   const p = resolveProfile(profile);
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const t = db.transaction(['cards', 'reviews'], 'readwrite');
-    const cardStore = t.objectStore('cards');
+    const t = db.transaction([cardsStoreName(p), 'reviews'], 'readwrite');
+    const cardStore = t.objectStore(cardsStoreName(p));
     const reviewStore = t.objectStore('reviews');
     for (const card of cards) {
       const review: ProfileReviewRecord = {
@@ -242,8 +293,6 @@ export async function putCards(cards: Card[], profile?: ProfileId): Promise<void
       const getReq = cardStore.get(card.id);
       getReq.onsuccess = () => {
         const existing = getReq.result as Card | undefined;
-        // Content is shared; the embedded review fields on the content row are
-        // only a pre-profile legacy fallback, so preserve them untouched.
         const contentRow: Card = existing
           ? {
               ...existing,
@@ -270,7 +319,7 @@ export async function getAllCards(profile?: ProfileId): Promise<Card[]> {
   await ensureMigrated();
   const p = resolveProfile(profile);
   const [rawCards, reviews] = await Promise.all([
-    tx<Card[]>('cards', 'readonly', (s) => s.getAll()),
+    tx<Card[]>(cardsStoreName(p), 'readonly', (s) => s.getAll()),
     getAllReviews(p),
   ]);
   return rawCards.map((c) => {
@@ -288,21 +337,18 @@ export async function getAllCards(profile?: ProfileId): Promise<Card[]> {
         lastReviewedAt: review.lastReviewedAt,
       };
     }
-    if (p === 'CB') {
-      // Legacy fallback: pre-profile review state lived on the card row.
-      return { ...freshReviewFor(c), ...c, ...reviewFromCard(c) };
-    }
     return { ...c, ...freshReviewFor(c) };
   });
 }
 
-export async function deleteCard(id: string): Promise<void> {
+export async function deleteCard(id: string, profile?: ProfileId): Promise<void> {
+  const p = resolveProfile(profile);
   const allReviews = await tx<ProfileReviewRecord[]>('reviews', 'readonly', (s) => s.getAll());
-  const doomedKeys = allReviews.filter((r) => r.cardId === id).map((r) => r.key);
+  const doomedKeys = allReviews.filter((r) => r.cardId === id && r.profile === p).map((r) => r.key);
   const db = await openDb();
   await new Promise<void>((resolve, reject) => {
-    const t = db.transaction(['cards', 'reviews'], 'readwrite');
-    t.objectStore('cards').delete(id);
+    const t = db.transaction([cardsStoreName(p), 'reviews'], 'readwrite');
+    t.objectStore(cardsStoreName(p)).delete(id);
     const rs = t.objectStore('reviews');
     for (const k of doomedKeys) rs.delete(k);
     t.oncomplete = () => resolve();
@@ -313,16 +359,19 @@ export async function deleteCard(id: string): Promise<void> {
 
 // ---------- Images ----------
 
-export async function putImage(img: ImageBlob): Promise<IDBValidKey> {
-  return tx<IDBValidKey>('images', 'readwrite', (s) => s.put(img));
+export async function putImage(img: ImageBlob, profile?: ProfileId): Promise<IDBValidKey> {
+  const p = resolveProfile(profile);
+  return tx<IDBValidKey>(imagesStoreName(p), 'readwrite', (s) => s.put(img));
 }
 
-export async function getImage(key: string): Promise<ImageBlob | undefined> {
-  return tx<ImageBlob | undefined>('images', 'readonly', (s) => s.get(key));
+export async function getImage(key: string, profile?: ProfileId): Promise<ImageBlob | undefined> {
+  const p = resolveProfile(profile);
+  return tx<ImageBlob | undefined>(imagesStoreName(p), 'readonly', (s) => s.get(key));
 }
 
-export async function getImageBlobs(): Promise<Map<string, Blob>> {
-  const all = await tx<ImageBlob[]>('images', 'readonly', (s) => s.getAll());
+export async function getImageBlobs(profile?: ProfileId): Promise<Map<string, Blob>> {
+  const p = resolveProfile(profile);
+  const all = await tx<ImageBlob[]>(imagesStoreName(p), 'readonly', (s) => s.getAll());
   return new Map(all.map((i) => [i.key, i.blob]));
 }
 
@@ -434,8 +483,8 @@ export async function exportBackup(profile?: ProfileId): Promise<string> {
   const imgStore = await openDb().then(
     (db) =>
       new Promise<ImageBlob[]>((resolve, reject) => {
-        const t = db.transaction('images', 'readonly');
-        const req = t.objectStore('images').getAll();
+        const t = db.transaction(imagesStoreName(p), 'readonly');
+        const req = t.objectStore(imagesStoreName(p)).getAll();
         t.oncomplete = () => resolve(req.result as ImageBlob[]);
         t.onerror = () => reject(t.error);
       })
@@ -475,7 +524,7 @@ export async function importBackup(json: string, profile?: ProfileId): Promise<{
   let imageCount = 0;
   if (Array.isArray(data.images)) {
     for (const img of data.images) {
-      await putImage({ key: img.key, blob: base64ToBlob(img.base64), url: img.url, fetchedAt: Date.now() });
+      await putImage({ key: img.key, blob: base64ToBlob(img.base64), url: img.url, fetchedAt: Date.now() }, p);
       imageCount++;
     }
   }

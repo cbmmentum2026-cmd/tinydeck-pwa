@@ -19,19 +19,21 @@ function ImagePicker({
   label,
   cardId,
   side,
+  profile,
 }: {
   value?: string;
   onChange: (v?: string) => void;
   label: string;
   cardId: string;
   side: string;
+  profile?: ProfileId;
 }) {
   const fileRef = useRef<HTMLInputElement>(null);
-  const resolved = useCardImageSrc(value);
+  const resolved = useCardImageSrc(value, profile);
 
   async function pickFile(f: File) {
     const key = `img-${cardId}-${side}-${Date.now()}`;
-    await putImage({ key, blob: f, fetchedAt: Date.now() });
+    await putImage({ key, blob: f, fetchedAt: Date.now() }, profile);
     onChange(key);
   }
 
@@ -137,7 +139,7 @@ export function CardEditor({ card, profile, decks, allTags, onClose, onSaved }: 
 
   async function remove() {
     if (!card) return;
-    await deleteCard(card.id);
+    await deleteCard(card.id, profile);
     onSaved();
   }
 
@@ -200,7 +202,7 @@ export function CardEditor({ card, profile, decks, allTags, onClose, onSaved }: 
           />
         </div>
 
-        <ImagePicker label="Front image" value={frontImage} onChange={setFrontImage} cardId={id} side="front" />
+        <ImagePicker label="Front image" value={frontImage} onChange={setFrontImage} cardId={id} side="front" profile={profile} />
 
         <div>
           <label className="text-xs font-bold text-slate-500 uppercase tracking-wide">Back text</label>
@@ -212,7 +214,7 @@ export function CardEditor({ card, profile, decks, allTags, onClose, onSaved }: 
           />
         </div>
 
-        <ImagePicker label="Back image" value={backImage} onChange={setBackImage} cardId={id} side="back" />
+        <ImagePicker label="Back image" value={backImage} onChange={setBackImage} cardId={id} side="back" profile={profile} />
 
         <div>
           <label className="text-xs font-bold text-slate-500 uppercase tracking-wide">Hint (optional)</label>

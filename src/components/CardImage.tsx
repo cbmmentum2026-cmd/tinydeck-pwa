@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { getImage, blobToBase64 } from '@/lib/db';
 import { hashKey } from '@/lib/sync';
+import type { ProfileId } from '@/lib/types';
 
 const objectUrlCache = new Map<string, string>();
 const svgBase64Cache = new Map<string, string>();
@@ -11,7 +12,7 @@ const svgBase64Cache = new Map<string, string>();
  * - remote URL -> cached blob from IndexedDB if available, else the URL itself
  * - image key (uploaded blob) -> object URL from IndexedDB
  */
-export function useCardImageSrc(src?: string): string | undefined {
+export function useCardImageSrc(src?: string, profile?: ProfileId): string | undefined {
   const [resolved, setResolved] = useState<string | undefined>(undefined);
 
   useEffect(() => {
@@ -44,7 +45,7 @@ export function useCardImageSrc(src?: string): string | undefined {
       setResolved(trimmed);
       // Then try local cache for offline
       const key = hashKey(trimmed);
-      getImage(key).then((img) => {
+      getImage(key, profile).then((img) => {
         if (alive && img) {
           blobToBase64(img.blob).then((dataUrl) => alive && setResolved(dataUrl));
         }
@@ -58,7 +59,7 @@ export function useCardImageSrc(src?: string): string | undefined {
       setResolved(cachedUrl);
       return;
     }
-    getImage(trimmed).then((img) => {
+    getImage(trimmed, profile).then((img) => {
       if (!alive) return;
       if (img) {
         const url = URL.createObjectURL(img.blob);
@@ -72,7 +73,7 @@ export function useCardImageSrc(src?: string): string | undefined {
     return () => {
       alive = false;
     };
-  }, [src]);
+  }, [src, profile]);
 
   return resolved;
 }
@@ -81,10 +82,11 @@ interface CardImageProps {
   src?: string;
   alt?: string;
   className?: string;
+  profile?: ProfileId;
 }
 
-export function CardImage({ src, alt, className }: CardImageProps) {
-  const resolved = useCardImageSrc(src);
+export function CardImage({ src, alt, className, profile }: CardImageProps) {
+  const resolved = useCardImageSrc(src, profile);
   if (!src || !resolved) return null;
   return <img src={resolved} alt={alt || ''} className={className} draggable={false} />;
 }

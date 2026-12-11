@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Check, RotateCcw, Lightbulb } from 'lucide-react';
+import { X, Check, RotateCcw, Lightbulb, AlertCircle } from 'lucide-react';
 import type { Card, ProfileId } from '@/lib/types';
 import type { Challenge } from '@/lib/study';
 import { buildRound } from '@/lib/study';
@@ -21,11 +21,11 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
   const [roundNum, setRoundNum] = useState(0);
   const [sessionStats, setSessionStats] = useState({ done: 0, correct: 0, xp: 0 });
   const [finished, setFinished] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
   const challenges = useMemo<Challenge[]>(
     () => buildRound(queue, Math.min(ROUND_SIZE, queue.length)),
-    // Rebuild per round
-    [queue, roundNum] // eslint-disable-line react-hooks/exhaustive-deps
+    [queue, roundNum]
   );
 
   const [idx, setIdx] = useState(0);
@@ -34,38 +34,51 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
   const [flipped, setFlipped] = useState(false);
   const [showHint, setShowHint] = useState(false);
   const [correctIds, setCorrectIds] = useState<Set<string>>(new Set());
+  const [grading, setGrading] = useState(false);
 
   const challenge = challenges[idx];
   const totalInRound = challenges.length;
 
   async function grade(correct: boolean) {
-    if (answered !== null || !challenge) return;
-    setAnswered(correct);
-    setPicked(null);
-    if (correct) {
-      setCorrectIds((s) => new Set(s).add(challenge.card.id));
-      setFlipped(true);
-    }
-    const updated = gradeCard(challenge.card, correct);
-    await putCard(updated, profile);
-    const gainedXp = correct ? (challenge.type === 'recall' ? 12 : 10) : 2;
-    setSessionStats((s) => ({ done: s.done + 1, correct: s.correct + (correct ? 1 : 0), xp: s.xp + gainedXp }));
-    await bumpDailyStat({ xp: gainedXp, reviewed: 1, correct: correct ? 1 : 0 }, profile);
-    const st = await getSettings(profile);
-    const today = todayStr();
-    if (st.lastStudyDate !== today) {
-      const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
-      await saveSettings(
-        {
-          ...st,
-          streak: st.lastStudyDate === yest ? st.streak + 1 : 1,
-          lastStudyDate: today,
-          xp: st.xp + gainedXp,
-        },
-        profile
-      );
-    } else {
-      await saveSettings({ ...st, xp: st.xp + gainedXp }, profile);
+    if (answered !== null || !challenge || grading) return;
+    setGrading(true);
+    setError(null);
+    try {
+      setAnswered(correct);
+      setPicked(null);
+      if (correct) {
+        setCorrectIds((s) => new Set(s).add(challenge.card.id));
+        setFlipped(true);
+      }
+      const updated = gradeCard(challenge.card, correct);
+      await putCard(updated, profile);
+      const gainedXp = correct ? (challenge.type === 'recall' ? 12 : 10) : 2;
+      setSessionStats((s) => ({ done: s.done + 1, correct: s.correct + (correct ? 1 : 0), xp: s.xp + gainedXp }));
+      await bumpDailyStat({ xp: gainedXp, reviewed: 1, correct: correct ? 1 : 0 }, profile);
+      const st = await getSettings(profile);
+      const today = todayStr();
+      if (st.lastStudyDate !== today) {
+        const yest = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+        await saveSettings(
+          {
+            ...st,
+            streak: st.lastStudyDate === yest ? st.streak + 1 : 1,
+            lastStudyDate: today,
+            xp: st.xp + gainedXp,
+          },
+          profile
+        );
+      } else {
+        await saveSettings({ ...st, xp: st.xp + gainedXp }, profile);
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : 'Failed to grade answer';
+      setError(message);
+      setAnswered(null);
+      setFlipped(false);
+      setPicked(null);
+    } finally {
+      setGrading(false);
     }
   }
 
@@ -73,10 +86,10 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
     setAnswered(null);
     setFlipped(false);
     setShowHint(false);
+    setError(null);
     if (idx + 1 < totalInRound) {
       setIdx(idx + 1);
     } else {
-      // Missed cards repeat in the same session
       const missedIds = queue.filter((c) => !correctIds.has(c.id));
       if (missedIds.length > 0) {
         setQueue(missedIds);
@@ -150,15 +163,21 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
       </div>
 
       <div className="flex-1 px-4 py-4 max-w-lg w-full mx-auto flex flex-col">
+        {error && (
+          <div className="mb-3 px-3 py-2 bg-rose-50 border border-rose-200 rounded-xl text-xs text-rose-600 flex items-center gap-1.5">
+            <AlertCircle size={12} className="shrink-0" />
+            {error}
+          </div>
+        )}
         {challenge.type === 'flip' && (
-          <FlipCard challenge={challenge} flipped={flipped || answered !== null} onFlip={() => setFlipped(true)} onGrade={grade} />
+          <FlipCard challenge={challenge} flipped={flipped || answered !== null} onFlip={() => setFlipped(true)} onGrade={grade} profile={profile} />
         )}
 
         {challenge.type === 'recall' && (
           <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 flex-1 flex flex-col">
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wide mb-3">Recall check</p>
             <div className="flex-1 flex flex-col items-center justify-center text-center gap-4">
-              <CardImage src={challenge.card.frontImage} className="max-h-44 rounded-xl" />
+              <CardImage src={challenge.card.frontImage} className="max-h-44 rounded-xl" profile={profile} />
               <p className="text-2xl font-bold text-slate-800">{challenge.prompt}</p>
               {challenge.card.hint && !answered && (
                 <button
@@ -174,22 +193,29 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
                   <p className="text-xs font-bold text-brand-500 uppercase tracking-wide mb-1">Answer</p>
                   <p className="text-xl font-bold text-slate-800">{challenge.card.backText}</p>
                   {challenge.card.backImage && (
-                    <CardImage src={challenge.card.backImage} className="max-h-32 mx-auto mt-2 rounded-lg" />
+                    <CardImage src={challenge.card.backImage} className="max-h-32 mx-auto mt-2 rounded-lg" profile={profile} />
                   )}
                 </div>
               )}
             </div>
+            {error && answered === null && (
+              <p className="mt-2 text-center text-xs text-rose-500 flex items-center justify-center gap-1">
+                <AlertCircle size={12} /> {error}
+              </p>
+            )}
             {answered === null ? (
               <div className="grid grid-cols-2 gap-3 mt-4">
                 <button
                   onClick={() => grade(false)}
-                  className="bg-rose-50 border-2 border-rose-200 text-rose-600 font-bold rounded-2xl py-3.5 active:bg-rose-100"
+                  disabled={grading}
+                  className="bg-rose-50 border-2 border-rose-200 text-rose-600 font-bold rounded-2xl py-3.5 active:bg-rose-100 disabled:opacity-50 disabled:active:bg-rose-50"
                 >
                   Didn&apos;t know it
                 </button>
                 <button
                   onClick={() => grade(true)}
-                  className="bg-emerald-50 border-2 border-emerald-200 text-emerald-600 font-bold rounded-2xl py-3.5 active:bg-emerald-100"
+                  disabled={grading}
+                  className="bg-emerald-50 border-2 border-emerald-200 text-emerald-600 font-bold rounded-2xl py-3.5 active:bg-emerald-100 disabled:opacity-50 disabled:active:bg-emerald-50"
                 >
                   I knew it
                 </button>
@@ -205,63 +231,68 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
           </div>
         )}
 
-        {(challenge.type === 'mc-text' || challenge.type === 'mc-image-to-name' || challenge.type === 'mc-name-to-image') && (
-          <div className="flex-1 flex flex-col">
-            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center">
-              {challenge.promptImage && (
-                <CardImage src={challenge.promptImage} className="max-h-44 mx-auto rounded-xl mb-4" />
-              )}
-              <p className="text-2xl font-bold text-slate-800">{challenge.prompt}</p>
-            </div>
-            <div className="mt-4 space-y-2.5">
-              {challenge.options.map((opt, i) => {
-                const isPicked = picked === opt.label + i;
-                const reveal = answered !== null;
-                const state = !reveal
-                  ? 'idle'
-                  : opt.correct
-                  ? 'correct'
-                  : isPicked
-                  ? 'wrong'
-                  : 'dim';
-                return (
-                  <button
-                    key={i}
-                    disabled={reveal}
-                    onClick={() => {
-                      setPicked(opt.label + i);
-                      grade(opt.correct);
-                    }}
-                    className={`w-full rounded-2xl border-2 p-3.5 flex items-center justify-center font-semibold transition-all ${
-                      state === 'idle'
-                        ? 'bg-white border-slate-200 active:border-brand-400 text-slate-700'
-                        : state === 'correct'
-                        ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
-                        : state === 'wrong'
-                        ? 'bg-rose-50 border-rose-400 text-rose-700'
-                        : 'bg-slate-50 border-slate-100 text-slate-300'
-                    }`}
-                  >
-                    {opt.image ? (
-                      <CardImage src={opt.image} className="max-h-24 rounded-lg" />
-                    ) : (
-                      opt.label
-                    )}
-                    {state === 'correct' && <Check size={18} className="absolute right-6" />}
-                  </button>
-                );
-              })}
-            </div>
-            {answered !== null && (
-              <button
-                onClick={next}
-                className="mt-4 w-full bg-brand-500 text-white font-bold rounded-2xl py-3.5 active:bg-brand-600"
-              >
-                Continue
-              </button>
-            )}
-          </div>
-        )}
+          {(challenge.type === 'mc-text' || challenge.type === 'mc-image-to-name' || challenge.type === 'mc-name-to-image') && (
+            <div className="flex-1 flex flex-col">
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center">
+                {challenge.promptImage && (
+                  <CardImage src={challenge.promptImage} className="max-h-44 mx-auto rounded-xl mb-4" profile={profile} />
+                )}
+                <p className="text-2xl font-bold text-slate-800">{challenge.prompt}</p>
+              </div>
+              <div className="mt-4 space-y-2.5">
+                {challenge.options.map((opt, i) => {
+                  const isPicked = picked === opt.label + i;
+                  const reveal = answered !== null;
+                  const state = !reveal
+                    ? 'idle'
+                    : opt.correct
+                    ? 'correct'
+                    : isPicked
+                    ? 'wrong'
+                    : 'dim';
+                  return (
+                    <button
+                      key={i}
+                      disabled={reveal || grading}
+                      onClick={() => {
+                        setPicked(opt.label + i);
+                        grade(opt.correct);
+                      }}
+                      className={`w-full rounded-2xl border-2 p-3.5 flex items-center justify-center font-semibold transition-all ${
+                        state === 'idle'
+                          ? 'bg-white border-slate-200 active:border-brand-400 text-slate-700'
+                          : state === 'correct'
+                          ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                          : state === 'wrong'
+                          ? 'bg-rose-50 border-rose-400 text-rose-700'
+                          : 'bg-slate-50 border-slate-100 text-slate-300'
+                      }`}
+                    >
+                      {opt.image ? (
+                        <CardImage src={opt.image} className="max-h-24 rounded-lg" profile={profile} />
+                      ) : (
+                        opt.label
+                      )}
+                      {state === 'correct' && <Check size={18} className="absolute right-6" />}
+                    </button>
+                  );
+                })}
+             </div>
+             {error && (
+               <p className="mt-2 text-center text-xs text-rose-500 flex items-center justify-center gap-1">
+                 <AlertCircle size={12} /> {error}
+               </p>
+             )}
+             {answered !== null && (
+               <button
+                 onClick={next}
+                 className="mt-4 w-full bg-brand-500 text-white font-bold rounded-2xl py-3.5 active:bg-brand-600"
+               >
+                 Continue
+               </button>
+             )}
+           </div>
+         )}
       </div>
     </div>
   );
@@ -290,7 +321,7 @@ function FlipCard({
         {!flipped ? (
           <>
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wide">Tap to flip</p>
-            <CardImage src={card.frontImage} className="max-h-44 rounded-xl" />
+            <CardImage src={card.frontImage} className="max-h-44 rounded-xl" profile={profile} />
             <p className="text-2xl font-bold">{card.frontText}</p>
             {card.hint && (
               <p className="text-sm text-slate-400 italic flex items-center gap-1">
@@ -301,28 +332,30 @@ function FlipCard({
         ) : (
           <>
             <p className="text-xs font-bold text-brand-200 uppercase tracking-wide">Answer</p>
-            <CardImage src={card.backImage} className="max-h-44 rounded-xl" />
+            <CardImage src={card.backImage} className="max-h-44 rounded-xl" profile={profile} />
             <p className="text-2xl font-bold">{card.backText}</p>
           </>
         )}
       </button>
-      {flipped && <FlipFooter onGrade={onGrade} />}
+       {flipped && <FlipFooter onGrade={onGrade} disabled={grading} />}
     </div>
   );
 }
 
-function FlipFooter({ onGrade }: { onGrade: (c: boolean) => void }) {
+function FlipFooter({ onGrade, disabled }: { onGrade: (c: boolean) => void; disabled?: boolean }) {
   return (
     <div className="grid grid-cols-2 gap-3 mt-4">
       <button
         onClick={() => onGrade(false)}
-        className="bg-rose-50 border-2 border-rose-200 text-rose-600 font-bold rounded-2xl py-3.5 active:bg-rose-100"
+        disabled={disabled}
+        className="bg-rose-50 border-2 border-rose-200 text-rose-600 font-bold rounded-2xl py-3.5 active:bg-rose-100 disabled:opacity-50 disabled:active:bg-rose-50"
       >
         <RotateCcw size={16} className="inline mr-1" /> Missed it
       </button>
       <button
         onClick={() => onGrade(true)}
-        className="bg-emerald-50 border-2 border-emerald-200 text-emerald-600 font-bold rounded-2xl py-3.5 active:bg-emerald-100"
+        disabled={disabled}
+        className="bg-emerald-50 border-2 border-emerald-200 text-emerald-600 font-bold rounded-2xl py-3.5 active:bg-emerald-100 disabled:opacity-50 disabled:active:bg-emerald-50"
       >
         <Check size={16} className="inline mr-1" /> Got it
       </button>

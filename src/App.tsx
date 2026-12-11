@@ -11,6 +11,8 @@ import {
   Search,
   Play,
   Target,
+  User,
+  Users,
 } from 'lucide-react';
 import type { Card, DeckInfo } from '@/lib/types';
 import { DEFAULT_SHEETS_CSV_URL, MAX_STRENGTH } from '@/lib/types';
@@ -21,6 +23,7 @@ import { StudySession } from '@/components/StudySession';
 import { SettingsScreen } from '@/components/SettingsScreen';
 import { StatsScreen } from '@/components/StatsScreen';
 import { CardEditor } from '@/components/CardEditor';
+import { ProfilePicker } from '@/components/ProfilePicker';
 import { syncFromCsv, fetchCsv } from '@/lib/sync';
 import { getActiveProfile, setActiveProfile, PROFILES } from '@/lib/profile';
 import type { ProfileId } from '@/lib/profile';
@@ -41,6 +44,7 @@ export default function App() {
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
   const [activeProfile, setActiveProfileState] = useState<ProfileId>(() => getActiveProfile());
   const [loaded, setLoaded] = useState(false);
+  const [showProfilePicker, setShowProfilePicker] = useState(() => !sessionStorage.getItem('tinydeck.profileSelected'));
   const [cloudSyncing, setCloudSyncing] = useState(false);
   const cloudRunningRef = useRef(false);
   const cloudAttemptedRef = useRef<Set<ProfileId>>(new Set());
@@ -185,8 +189,28 @@ export default function App() {
     setCards([]);
     setSettingsState(null);
     setSyncMsg(null);
+    setShowProfilePicker(false);
+    sessionStorage.setItem('tinydeck.profileSelected', 'true');
     await refresh(next);
     void doCloudSync(true, next);
+  }
+
+  function openProfilePicker() {
+    setShowProfilePicker(true);
+  }
+
+  function onProfileSelect(profile: ProfileId) {
+    switchProfile(profile);
+  }
+
+  if (showProfilePicker) {
+    return (
+      <ProfilePicker
+        onSelect={onProfileSelect}
+        onSwitch={openProfilePicker}
+        isInitialLoad={!sessionStorage.getItem('tinydeck.profileSelected')}
+      />
+    );
   }
 
   if (!settings) {
@@ -258,6 +282,13 @@ export default function App() {
               </button>
             ))}
           </div>
+          <button
+            onClick={openProfilePicker}
+            className="ml-2 p-1.5 text-white/70 hover:text-white active:text-white/50 rounded-full transition-colors"
+            aria-label="Switch profile"
+          >
+            <Users size={16} />
+          </button>
         </div>
         {!online && (
           <div className="mt-3 flex items-center gap-1.5 text-xs bg-white/15 rounded-lg px-2.5 py-1.5 w-fit">
@@ -380,6 +411,7 @@ export default function App() {
                       cards={deckCards}
                       mastery={deckMasteryPct(deckCards)}
                       onStudy={() => setStudying({ cards: deckCards })}
+                      profile={activeProfile}
                     />
                   );
                 })}
