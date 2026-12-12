@@ -5,9 +5,17 @@ import { DEFAULT_SHEETS_CSV_URL } from './types';
 import { getAllCards, getAllStats, putCards, putDailyStats, putReviewStates, getSettings, saveSettings } from './db';
 import { getActiveProfile, isProfileId } from './profile';
 
-export const DEFAULT_SUPABASE_URL =
-  (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, '');
-export const DEFAULT_SUPABASE_KEY = (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim();
+const FALLBACK_SUPABASE_URL = 'https://nmjnmuoduxirhtwgmeww.supabase.co';
+const FALLBACK_SUPABASE_KEY =
+  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Im5tam5tdW9kdXhpcmh0d2dtZXd3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTY2NDgwNTMsImV4cCI6MjExMjIyNDA1M30.KF_ynX2DJzCdT_yQSs9I8pnT2iCNg6xxPF9MylSqXUU';
+
+function resolveEnv(value: string | undefined, fallback: string): string {
+  const v = (value || '').trim();
+  return v !== '' ? v : fallback;
+}
+
+export const DEFAULT_SUPABASE_URL = resolveEnv(import.meta.env.VITE_SUPABASE_URL, FALLBACK_SUPABASE_URL).replace(/\/+$/, '');
+export const DEFAULT_SUPABASE_KEY = resolveEnv(import.meta.env.VITE_SUPABASE_ANON_KEY, FALLBACK_SUPABASE_KEY);
 export const DEFAULT_PROFILE_ID: ProfileId = 'CB';
 
 export interface CloudSyncResult {
@@ -30,10 +38,7 @@ export interface UserProgressRow {
 }
 
 export function getSupabaseConfig(): { url: string; key: string } {
-  return {
-    url: (import.meta.env.VITE_SUPABASE_URL || '').trim().replace(/\/+$/, ''),
-    key: (import.meta.env.VITE_SUPABASE_ANON_KEY || '').trim(),
-  };
+  return { url: DEFAULT_SUPABASE_URL, key: DEFAULT_SUPABASE_KEY };
 }
 
 export function isSupabaseConfigured(): boolean {
@@ -243,6 +248,21 @@ function reviewFromCard(card: Card): ReviewState {
   };
 }
 
+function cloudErrorMessage(error: { message: string; code?: string }, action: string): string {
+  const msg = error.message || '';
+  const isRls =
+    /row-level security|permission denied|42501/i.test(msg) ||
+    (error.code ?? '') === '42501' ||
+    /PGRST\d+/.test(error.code ?? '');
+  if (isRls) {
+    return `Cloud sync ${action}: the database denied access (row-level security). Check that the anon key has policies on public.user_progress allowing this action.`;
+  }
+  if (/HTTP 4|HTTP 5|fetch|network/i.test(msg)) {
+    return `Cloud sync ${action}: could not reach the cloud (network or service issue). Check your connection and try again.`;
+  }
+  return `Cloud sync ${action}: ${msg}`;
+}
+
 function resolveProfile(arg?: ProfileId | Settings): ProfileId {
   if (isProfileId(arg)) return arg;
   if (arg && typeof arg === 'object' && isProfileId(arg.profileId)) return arg.profileId;
@@ -272,7 +292,7 @@ export async function syncProgressWithSupabase(
       pulledCsvUrl: null,
       profile,
       skipped: true,
-      reason: 'Cloud sync is not configured (missing VITE_SUPABASE_URL / VITE_SUPABASE_ANON_KEY) — using local storage.',
+      reason: 'Cloud sync is not configured — using local storage.',
     };
   }
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
@@ -294,7 +314,7 @@ export async function syncProgressWithSupabase(
     .maybeSingle<UserProgressRow>();
 
   if (error) {
-    throw new Error(`Supabase fetch failed: ${error.message}`);
+    throw new Error(cloudErrorMessage(error, 'could not read your progress'));
   }
 
   // Pull card content first so a new device gets the deck itself, then read
@@ -384,7 +404,7 @@ export async function syncProgressWithSupabase(
     .upsert(payload, { onConflict: 'user_id' });
 
   if (upsertError) {
-    throw new Error(`Supabase sync failed: ${upsertError.message}`);
+    throw new Error(cloudErrorMessage(upsertError, 'could not save your progress'));
   }
 
   return {

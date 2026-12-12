@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { X, Check, RotateCcw, Lightbulb, AlertCircle } from 'lucide-react';
-import type { Card, ProfileId } from '@/lib/types';
+import { X, Check, RotateCcw, Lightbulb, AlertCircle, FastForward } from 'lucide-react';
+import type { Card, ProfileId, SessionMode } from '@/lib/types';
 import type { Challenge } from '@/lib/study';
 import { buildRound } from '@/lib/study';
 import { gradeCard } from '@/lib/srs';
@@ -9,22 +9,29 @@ import { CardImage } from '@/components/CardImage';
 
 interface Props {
   cards: Card[];
+  mode: SessionMode;
   profile?: ProfileId;
   onSessionComplete?: () => void;
   onExit: () => void;
 }
 
-const ROUND_SIZE = 5;
+// How many times the session recycles the queue: short/standard run a fixed
+// number of passes; "clear" runs until every card is answered correctly.
+const PASSES: Record<SessionMode, number> = { short: 3, standard: 3, clear: Infinity };
 
-export function StudySession({ cards, profile, onSessionComplete, onExit }: Props) {
+const SWIPE_THRESHOLD_PX = 70;
+
+export function StudySession({ cards, mode, profile, onSessionComplete, onExit }: Props) {
   const [queue, setQueue] = useState<Card[]>(cards);
   const [roundNum, setRoundNum] = useState(0);
+  const [pass, setPass] = useState(1);
   const [sessionStats, setSessionStats] = useState({ done: 0, correct: 0, xp: 0 });
   const [finished, setFinished] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const challenges = useMemo<Challenge[]>(
-    () => buildRound(queue, Math.min(ROUND_SIZE, queue.length)),
+    () => buildRound(queue, queue.length, roundNum),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [queue, roundNum]
   );
 
@@ -38,6 +45,7 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
 
   const challenge = challenges[idx];
   const totalInRound = challenges.length;
+  const passLimit = PASSES[mode];
 
   // The round is rebuilt from the queue via useMemo keyed on roundNum; if the
   // queue shrank between renders (or a round rebuilt empty), fall back to the
@@ -98,11 +106,35 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
       setIdx(idx + 1);
     } else {
       const missedIds = queue.filter((c) => !correctIds.has(c.id));
-      if (missedIds.length > 0) {
+      if (missedIds.length > 0 && pass < passLimit) {
         setQueue(missedIds);
         setRoundNum((r) => r + 1);
         setIdx(0);
         setCorrectIds(new Set());
+        setPass((p) => p + 1);
+      } else {
+        setFinished(true);
+      }
+    }
+  }
+
+  // Skip: move past the card without grading. Skipped cards are never added to
+  // correctIds, so they naturally rejoin the next pass (or end the session in
+  // the last pass of a fixed-length mode).
+  function skip() {
+    if (answered !== null || grading) return;
+    setFlipped(false);
+    setShowHint(false);
+    if (idx + 1 < totalInRound) {
+      setIdx(idx + 1);
+    } else {
+      const missedIds = queue.filter((c) => !correctIds.has(c.id));
+      if (missedIds.length > 0 && pass < passLimit) {
+        setQueue(missedIds);
+        setRoundNum((r) => r + 1);
+        setIdx(0);
+        setCorrectIds(new Set());
+        setPass((p) => p + 1);
       } else {
         setFinished(true);
       }
@@ -120,6 +152,23 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
       onSessionComplete?.();
     }
   }, [finished, onSessionComplete]);
+
+  // Swipe-to-skip: horizontal drag across the card area skips when the card
+  // hasn't been answered yet.
+  const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+  function onTouchStart(e: React.TouchEvent) {
+    const t = e.touches[0];
+    touchStartRef.current = { x: t.clientX, y: t.clientY };
+  }
+  function onTouchEnd(e: React.TouchEvent) {
+    const start = touchStartRef.current;
+    touchStartRef.current = null;
+    if (!start || answered !== null) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - start.x;
+    const dy = t.clientY - start.y;
+    if (Math.abs(dx) >= SWIPE_THRESHOLD_PX && Math.abs(dx) > Math.abs(dy) * 1.5) skip();
+  }
 
   if (finished || (!challenge && sessionStats.done > 0)) {
     return (
@@ -148,14 +197,22 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
 
   if (!challenge) return null; // defensive: empty start queue is handled by the caller
   const progress = ((idx + (answered !== null ? 1 : 0)) / Math.max(totalInRound, 1)) * 100;
+  const answeredWrong = answered === false;
 
   return (
-    <div className="min-h-screen bg-brand-50 flex flex-col">
-      {/* Top bar */}
-      <div className="px-4 pt-4">
+    <div className="min-h-screen bg-brand-50 flex flex-col" onTouchStart={onTouchStart} onTouchEnd={onTouchEnd}>
+      {/* Top bar — safe-area padding keeps the exit button clear of the iPhone notch/clock */}
+      <div
+        className="px-4 pt-4"
+        style={{ paddingTop: 'max(1rem, env(safe-area-inset-top))' }}
+      >
         <div className="flex items-center gap-3">
-          <button onClick={onExit} className="text-slate-400 active:text-slate-600 p-1">
-            <X size={24} />
+          <button
+            onClick={onExit}
+            aria-label="Exit session"
+            className="shrink-0 w-11 h-11 -ml-1 flex items-center justify-center rounded-full bg-white border border-slate-200 shadow-sm text-slate-500 active:text-slate-800 active:bg-slate-100"
+          >
+            <X size={26} />
           </button>
           <div className="flex-1 h-3.5 bg-slate-200 rounded-full overflow-hidden">
             <div
@@ -163,9 +220,19 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
               style={{ width: `${progress}%` }}
             />
           </div>
+          <button
+            onClick={skip}
+            disabled={answered !== null}
+            aria-label="Skip card"
+            className="shrink-0 w-11 h-11 flex items-center justify-center rounded-full bg-white border border-slate-200 shadow-sm text-slate-500 active:text-slate-800 active:bg-slate-100 disabled:opacity-40"
+          >
+            <FastForward size={20} />
+          </button>
         </div>
         <p className="text-center text-xs text-slate-400 mt-1.5 font-semibold uppercase tracking-wide">
-          {challenge.card.deck} · {challenge.type.replace('mc-', 'multiple choice: ').replace('-', ' ')}
+          {challenge.card.deck} · pass {pass}
+          {Number.isFinite(passLimit) ? ` of ${passLimit}` : ''} ·{' '}
+          {challenge.type.replace('mc-', 'multiple choice: ').replace('-', ' ')}
         </p>
       </div>
 
@@ -178,14 +245,26 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
         )}
         {challenge.type === 'flip' && (
           <div className="flex-1 flex flex-col">
-            <FlipCard
-              challenge={challenge}
-              flipped={flipped || answered !== null}
-              onFlip={() => setFlipped(true)}
-              onGrade={grade}
-              profile={profile}
-              disabled={grading}
-            />
+            <div
+              className={`flex-1 flex flex-col rounded-3xl transition-all ${
+                answeredWrong ? 'ring-4 ring-rose-400 bg-rose-50' : ''
+              }`}
+            >
+              <FlipCard
+                challenge={challenge}
+                flipped={flipped || answered !== null}
+                onFlip={() => setFlipped(true)}
+                onGrade={grade}
+                profile={profile}
+                disabled={grading}
+                forcedWrong={answeredWrong}
+              />
+            </div>
+            {answeredWrong && (
+              <div className="mt-3 px-4 py-3 bg-rose-100 border-2 border-rose-300 rounded-2xl text-rose-700 font-bold text-center">
+                Not quite — the correct answer is shown above
+              </div>
+            )}
             {answered !== null && (
               <button
                 onClick={next}
@@ -198,7 +277,11 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
         )}
 
         {challenge.type === 'recall' && (
-          <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 flex-1 flex flex-col">
+          <div
+            className={`rounded-3xl border shadow-sm p-6 flex-1 flex flex-col ${
+              answeredWrong ? 'bg-rose-50 border-rose-300' : 'bg-white border-slate-200'
+            }`}
+          >
             <p className="text-xs font-bold text-slate-400 uppercase tracking-wide mb-3">Recall check</p>
             <div className="flex-1 flex flex-col items-center justify-center text-center gap-4">
               <CardImage src={challenge.card.frontImage} className="max-h-44 rounded-xl" profile={profile} />
@@ -213,8 +296,16 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
               )}
               {showHint && challenge.card.hint && <p className="text-sm text-slate-500 italic">{challenge.card.hint}</p>}
               {answered !== null && (
-                <div className="bg-brand-50 rounded-xl p-4 w-full">
-                  <p className="text-xs font-bold text-brand-500 uppercase tracking-wide mb-1">Answer</p>
+                <div
+                  className={`rounded-xl p-4 w-full ${answeredWrong ? 'bg-rose-100 border-2 border-rose-300' : 'bg-brand-50'}`}
+                >
+                  <p
+                    className={`text-xs font-bold uppercase tracking-wide mb-1 ${
+                      answeredWrong ? 'text-rose-500' : 'text-brand-500'
+                    }`}
+                  >
+                    {answeredWrong ? 'Correct answer' : 'Answer'}
+                  </p>
                   <p className="text-xl font-bold text-slate-800">{challenge.card.backText}</p>
                   {challenge.card.backImage && (
                     <CardImage src={challenge.card.backImage} className="max-h-32 mx-auto mt-2 rounded-lg" profile={profile} />
@@ -255,68 +346,68 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
           </div>
         )}
 
-          {(challenge.type === 'mc-text' || challenge.type === 'mc-image-to-name' || challenge.type === 'mc-name-to-image') && (
-            <div className="flex-1 flex flex-col">
-              <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center">
-                {challenge.promptImage && (
-                  <CardImage src={challenge.promptImage} className="max-h-44 mx-auto rounded-xl mb-4" profile={profile} />
-                )}
-                <p className="text-2xl font-bold text-slate-800">{challenge.prompt}</p>
-              </div>
-              <div className="mt-4 space-y-2.5">
-                {challenge.options.map((opt, i) => {
-                  const isPicked = picked === opt.label + i;
-                  const reveal = answered !== null;
-                  const state = !reveal
-                    ? 'idle'
-                    : opt.correct
-                    ? 'correct'
-                    : isPicked
-                    ? 'wrong'
-                    : 'dim';
-                  return (
-                    <button
-                      key={i}
-                      disabled={reveal || grading}
-                      onClick={() => {
-                        setPicked(opt.label + i);
-                        grade(opt.correct);
-                      }}
-                      className={`w-full rounded-2xl border-2 p-3.5 flex items-center justify-center font-semibold transition-all ${
-                        state === 'idle'
-                          ? 'bg-white border-slate-200 active:border-brand-400 text-slate-700'
-                          : state === 'correct'
-                          ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
-                          : state === 'wrong'
-                          ? 'bg-rose-50 border-rose-400 text-rose-700'
-                          : 'bg-slate-50 border-slate-100 text-slate-300'
-                      }`}
-                    >
-                      {opt.image ? (
-                        <CardImage src={opt.image} className="max-h-24 rounded-lg" profile={profile} />
-                      ) : (
-                        opt.label
-                      )}
-                      {state === 'correct' && <Check size={18} className="absolute right-6" />}
-                    </button>
-                  );
-                })}
-             </div>
-             {error && (
-               <p className="mt-2 text-center text-xs text-rose-500 flex items-center justify-center gap-1">
-                 <AlertCircle size={12} /> {error}
-               </p>
-             )}
-             {answered !== null && (
-               <button
-                 onClick={next}
-                 className="mt-4 w-full bg-brand-500 text-white font-bold rounded-2xl py-3.5 active:bg-brand-600"
-               >
-                 Continue
-               </button>
-             )}
-           </div>
-         )}
+        {(challenge.type === 'mc-text' || challenge.type === 'mc-image-to-name' || challenge.type === 'mc-name-to-image') && (
+          <div className="flex-1 flex flex-col">
+            <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 text-center">
+              {challenge.promptImage && (
+                <CardImage src={challenge.promptImage} className="max-h-44 mx-auto rounded-xl mb-4" profile={profile} />
+              )}
+              <p className="text-2xl font-bold text-slate-800">{challenge.prompt}</p>
+            </div>
+            <div className="mt-4 space-y-2.5">
+              {challenge.options.map((opt, i) => {
+                const isPicked = picked === opt.label + i;
+                const reveal = answered !== null;
+                const state = !reveal
+                  ? 'idle'
+                  : opt.correct
+                  ? 'correct'
+                  : isPicked
+                  ? 'wrong'
+                  : 'dim';
+                return (
+                  <button
+                    key={i}
+                    disabled={reveal || grading}
+                    onClick={() => {
+                      setPicked(opt.label + i);
+                      grade(opt.correct);
+                    }}
+                    className={`w-full rounded-2xl border-2 p-3.5 flex items-center justify-center font-semibold transition-all ${
+                      state === 'idle'
+                        ? 'bg-white border-slate-200 active:border-brand-400 text-slate-700'
+                        : state === 'correct'
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-700'
+                        : state === 'wrong'
+                        ? 'bg-rose-100 border-rose-500 text-rose-700 ring-2 ring-rose-300'
+                        : 'bg-slate-50 border-slate-100 text-slate-300'
+                    }`}
+                  >
+                    {opt.image ? (
+                      <CardImage src={opt.image} className="max-h-24 rounded-lg" profile={profile} />
+                    ) : (
+                      opt.label
+                    )}
+                    {state === 'correct' && <Check size={18} className="absolute right-6" />}
+                  </button>
+                );
+              })}
+            </div>
+            {error && (
+              <p className="mt-2 text-center text-xs text-rose-500 flex items-center justify-center gap-1">
+                <AlertCircle size={12} /> {error}
+              </p>
+            )}
+            {answered !== null && (
+              <button
+                onClick={next}
+                className="mt-4 w-full bg-brand-500 text-white font-bold rounded-2xl py-3.5 active:bg-brand-600"
+              >
+                Continue
+              </button>
+            )}
+          </div>
+        )}
       </div>
     </div>
   );
@@ -329,6 +420,7 @@ function FlipCard({
   onGrade,
   profile,
   disabled,
+  forcedWrong,
 }: {
   challenge: Challenge;
   flipped: boolean;
@@ -336,6 +428,7 @@ function FlipCard({
   onGrade: (correct: boolean) => void;
   profile?: ProfileId;
   disabled?: boolean;
+  forcedWrong?: boolean;
 }) {
   const card = challenge.card;
   return (
@@ -343,7 +436,11 @@ function FlipCard({
       <button
         onClick={onFlip}
         className={`flex-1 rounded-3xl shadow-sm border-2 p-6 flex flex-col items-center justify-center text-center gap-4 transition-colors ${
-          flipped ? 'bg-brand-500 border-brand-600 text-white' : 'bg-white border-slate-200 text-slate-800'
+          flipped
+            ? forcedWrong
+              ? 'bg-rose-500 border-rose-600 text-white'
+              : 'bg-brand-500 border-brand-600 text-white'
+            : 'bg-white border-slate-200 text-slate-800'
         }`}
       >
         {!flipped ? (
@@ -359,13 +456,15 @@ function FlipCard({
           </>
         ) : (
           <>
-            <p className="text-xs font-bold text-brand-200 uppercase tracking-wide">Answer</p>
+            <p className={`text-xs font-bold uppercase tracking-wide ${forcedWrong ? 'text-rose-100' : 'text-brand-200'}`}>
+              Answer
+            </p>
             <CardImage src={card.backImage} className="max-h-44 rounded-xl" profile={profile} />
             <p className="text-2xl font-bold">{card.backText}</p>
           </>
         )}
       </button>
-       {flipped && <FlipFooter onGrade={onGrade} disabled={disabled} />}
+      {flipped && <FlipFooter onGrade={onGrade} disabled={disabled} />}
     </div>
   );
 }

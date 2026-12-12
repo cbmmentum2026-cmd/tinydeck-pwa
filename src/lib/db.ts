@@ -1,14 +1,18 @@
-import type { Card, DailyStat, ImageBlob, ProfileReviewRecord, ProfileId, ReviewState, Settings, StoredDailyStat } from './types';
+import type { Card, CardPack, DailyStat, ImageBlob, ProfileReviewRecord, ProfileId, ReviewState, Settings, StoredDailyStat } from './types';
 import { DEFAULT_SHEETS_CSV_URL } from './types';
 import { getActiveProfile, isProfileId, PROFILES } from './profile';
 
 const DB_NAME = 'tinycards-db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
 function cardsStoreName(profile: ProfileId): string {
   return `cards_${profile}`;
+}
+
+function packsStoreName(profile: ProfileId): string {
+  return `packs_${profile}`;
 }
 
 function imagesStoreName(profile: ProfileId): string {
@@ -58,6 +62,13 @@ export function openDb(): Promise<IDBDatabase> {
         }
         if (!db.objectStoreNames.contains('profileStats')) {
           db.createObjectStore('profileStats', { keyPath: 'key' });
+        }
+
+        for (const profile of PROFILES) {
+          const pStore = packsStoreName(profile);
+          if (!db.objectStoreNames.contains(pStore)) {
+            db.createObjectStore(pStore, { keyPath: 'id' });
+          }
         }
 
         // Migration from v2 to v3 (legacy cards/images -> CB store) is handled
@@ -467,6 +478,44 @@ export async function saveSettings(s: Settings, profile?: ProfileId): Promise<vo
   if (p === 'CB') {
     await tx('settings', 'readwrite', (st) => st.put({ ...toStore, key: 'app' }));
   }
+}
+
+// ---------- Custom card packs (per profile) ----------
+
+function normalizePack(p: CardPack): CardPack {
+  return {
+    id: p.id,
+    name: p.name.trim() || 'Untitled pack',
+    cardIds: [...new Set(p.cardIds)],
+    createdAt: p.createdAt ?? Date.now(),
+    updatedAt: p.updatedAt ?? Date.now(),
+  };
+}
+
+export async function getAllPacks(profile?: ProfileId): Promise<CardPack[]> {
+  await openDb();
+  const p = resolveProfile(profile);
+  const rows = await tx<CardPack[]>(packsStoreName(p), 'readonly', (s) => s.getAll());
+  return rows.map(normalizePack).sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+export async function getPack(id: string, profile?: ProfileId): Promise<CardPack | undefined> {
+  await openDb();
+  const p = resolveProfile(profile);
+  const row = await tx<CardPack | undefined>(packsStoreName(p), 'readonly', (s) => s.get(id));
+  return row ? normalizePack(row) : undefined;
+}
+
+export async function putPack(pack: CardPack, profile?: ProfileId): Promise<void> {
+  await openDb();
+  const p = resolveProfile(profile);
+  await tx(packsStoreName(p), 'readwrite', (s) => s.put(normalizePack({ ...pack, updatedAt: Date.now() })));
+}
+
+export async function deletePack(id: string, profile?: ProfileId): Promise<void> {
+  await openDb();
+  const p = resolveProfile(profile);
+  await tx(packsStoreName(p), 'readwrite', (s) => s.delete(id));
 }
 
 // ---------- Backup ----------

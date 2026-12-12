@@ -86,6 +86,16 @@ export const DEFAULT_SHEETS_CSV_URL =
 
 export type ChallengeType = 'flip' | 'mc-text' | 'mc-image-to-name' | 'mc-name-to-image' | 'recall';
 
+export type SessionMode = 'short' | 'standard' | 'clear';
+
+export interface CardPack {
+  id: string;
+  name: string;
+  cardIds: string[];
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface StudyResult {
   correct: boolean;
 }

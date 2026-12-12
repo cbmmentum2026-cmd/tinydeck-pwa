@@ -13,23 +13,28 @@ import {
   Target,
   User,
   Users,
+  Package,
+  BookOpen,
 } from 'lucide-react';
-import type { Card, DeckInfo } from '@/lib/types';
+import type { Card, CardPack, DeckInfo, SessionMode } from '@/lib/types';
 import { DEFAULT_SHEETS_CSV_URL, MAX_STRENGTH } from '@/lib/types';
-import { getAllCards, getSettings } from '@/lib/db';
+import { getAllCards, getSettings, getAllPacks, putPack, deletePack } from '@/lib/db';
 import { deckMasteryPct, masteryLevel, pickWeakest } from '@/lib/srs';
 import { DeckCard } from '@/components/DeckCard';
 import { StudySession } from '@/components/StudySession';
+import { SessionStart } from '@/components/SessionStart';
 import { SettingsScreen } from '@/components/SettingsScreen';
 import { StatsScreen } from '@/components/StatsScreen';
 import { CardEditor } from '@/components/CardEditor';
+import { CardBrowser } from '@/components/CardBrowser';
+import { CustomPacksScreen } from '@/components/CustomPacksScreen';
 import { ProfilePicker } from '@/components/ProfilePicker';
 import { syncFromCsv, fetchCsv } from '@/lib/sync';
 import { getActiveProfile, setActiveProfile, PROFILES } from '@/lib/profile';
 import type { ProfileId } from '@/lib/profile';
 import { syncProgressWithSupabase } from '@/lib/supabaseSync';
 
-type Tab = 'home' | 'stats' | 'settings';
+type Tab = 'home' | 'packs' | 'stats' | 'settings';
 
 export default function App() {
   const [tab, setTab] = useState<Tab>('home');
@@ -38,7 +43,10 @@ export default function App() {
   const [online, setOnline] = useState(navigator.onLine);
   const [search, setSearch] = useState('');
   const [activeTag, setActiveTag] = useState<string | null>(null);
-  const [studying, setStudying] = useState<{ cards: Card[] } | null>(null);
+  const [studying, setStudying] = useState<{ cards: Card[]; mode: SessionMode } | null>(null);
+  const [sessionStart, setSessionStart] = useState<{ cards: Card[]; title: string } | null>(null);
+  const [browsing, setBrowsing] = useState<Card[] | null>(null);
+  const [packs, setPacks] = useState<CardPack[]>([]);
   const [editing, setEditing] = useState<Card | 'new' | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [syncMsg, setSyncMsg] = useState<string | null>(null);
@@ -53,9 +61,10 @@ export default function App() {
 
   const refresh = useCallback(async (profile?: ProfileId) => {
     const p = profile ?? getActiveProfile();
-    const [c, s] = await Promise.all([getAllCards(p), getSettings(p)]);
+    const [c, s, pk] = await Promise.all([getAllCards(p), getSettings(p), getAllPacks(p)]);
     setCards(c);
     setSettingsState(s);
+    setPacks(pk);
     setLoaded(true);
     return { cards: c, settings: s };
   }, []);
@@ -229,11 +238,26 @@ export default function App() {
     return (
       <StudySession
         cards={studying.cards}
+        mode={studying.mode}
         profile={activeProfile}
         onSessionComplete={() => void doCloudSync(true)}
         onExit={() => {
           setStudying(null);
           refresh();
+        }}
+      />
+    );
+  }
+
+  if (sessionStart) {
+    return (
+      <SessionStart
+        cards={sessionStart.cards}
+        title={sessionStart.title}
+        onCancel={() => setSessionStart(null)}
+        onStart={(mode) => {
+          setStudying({ cards: sessionStart.cards, mode });
+          setSessionStart(null);
         }}
       />
     );
@@ -355,7 +379,7 @@ export default function App() {
             <div className="mt-3 space-y-2.5">
               <button
                 disabled={dueCount === 0 || filteredCards.length === 0}
-                onClick={() => setStudying({ cards: filteredCards })}
+                onClick={() => setSessionStart({ cards: filteredCards, title: 'Study session' })}
                 className="w-full bg-amber-400 disabled:bg-slate-200 disabled:text-slate-400 active:bg-amber-500 text-slate-900 disabled:text-slate-400 font-bold rounded-2xl py-4 px-5 shadow-sm flex items-center justify-between transition-colors"
               >
                 <span className="flex items-center gap-2">
@@ -365,10 +389,18 @@ export default function App() {
               </button>
               {weakest.length >= 4 && (
                 <button
-                  onClick={() => setStudying({ cards: weakest })}
+                  onClick={() => setSessionStart({ cards: weakest, title: 'Drill weakest cards' })}
                   className="w-full bg-white border-2 border-brand-200 active:bg-brand-50 text-brand-700 font-bold rounded-2xl py-3.5 px-5 flex items-center justify-center gap-2 transition-colors"
                 >
                   <Zap size={18} /> Drill Weakest Cards
+                </button>
+              )}
+              {filteredCards.length > 0 && (
+                <button
+                  onClick={() => setBrowsing(filteredCards)}
+                  className="w-full bg-white border-2 border-brand-200 active:bg-brand-50 text-brand-700 font-bold rounded-2xl py-3.5 px-5 flex items-center justify-center gap-2 transition-colors"
+                >
+                  <BookOpen size={18} /> Browse / Study Cards
                 </button>
               )}
             </div>
@@ -414,7 +446,7 @@ export default function App() {
                       deck={d}
                       cards={deckCards}
                       mastery={deckMasteryPct(deckCards)}
-                      onStudy={() => setStudying({ cards: deckCards })}
+                      onStudy={() => setSessionStart({ cards: deckCards, title: d.name })}
                       profile={activeProfile}
                     />
                   );
@@ -451,8 +483,28 @@ export default function App() {
           </>
         )}
 
+        {tab === 'packs' && (
+          <CustomPacksScreen
+            key={activeProfile}
+            cards={cards}
+            packs={packs}
+            profile={activeProfile}
+            onSavePack={(p) => {
+              void putPack(p, activeProfile).then(() => refresh(activeProfile));
+            }}
+            onDeletePack={(id) => {
+              void deletePack(id, activeProfile).then(() => refresh(activeProfile));
+            }}
+            onStartSession={(p) => {
+              const packCards = p.cardIds.map((id) => cards.find((c) => c.id === id)).filter((c): c is Card => Boolean(c));
+              setSessionStart({ cards: packCards, title: p.name });
+            }}
+            onCardsChanged={() => void refresh(activeProfile)}
+          />
+        )}
+
         {tab === 'stats' && (
-          <StatsScreen key={activeProfile} cards={cards} profile={activeProfile} onDrill={() => setStudying({ cards: pickWeakest(cards, 10) })} />
+          <StatsScreen key={activeProfile} cards={cards} profile={activeProfile} onDrill={() => setSessionStart({ cards: pickWeakest(cards, 10), title: 'Drill weakest cards' })} />
         )}
         {tab === 'settings' && (
           <SettingsScreen
@@ -473,10 +525,11 @@ export default function App() {
 
       {/* Bottom tab bar */}
       <nav className="fixed bottom-0 inset-x-0 z-20 bg-white border-t border-slate-200 pb-[env(safe-area-inset-bottom)]">
-        <div className="max-w-lg mx-auto grid grid-cols-3">
+        <div className="max-w-lg mx-auto grid grid-cols-4">
           {(
             [
               ['home', Layers, 'Decks'],
+              ['packs', Package, 'Packs'],
               ['stats', BarChart3, 'Stats'],
               ['settings', SettingsIcon, 'Settings'],
             ] as const
@@ -494,6 +547,18 @@ export default function App() {
           ))}
         </div>
       </nav>
+
+      {browsing && (
+        <CardBrowser
+          cards={browsing}
+          profile={activeProfile}
+          onCardSaved={() => {
+            void refresh(activeProfile);
+            void doCloudSync(true, activeProfile);
+          }}
+          onClose={() => setBrowsing(null)}
+        />
+      )}
 
       {editing && (
         <CardEditor

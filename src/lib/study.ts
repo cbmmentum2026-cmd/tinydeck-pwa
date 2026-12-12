@@ -1,4 +1,4 @@
-import type { Card, ChallengeType } from './types';
+import type { Card, ChallengeType, SessionMode } from './types';
 
 export interface Challenge {
   id: string;
@@ -18,7 +18,28 @@ function shuffle<T>(arr: T[]): T[] {
   return a;
 }
 
-export function buildRound(pool: Card[], roundSize = 5): Challenge[] {
+export const SESSION_MODES: { id: SessionMode; label: string; description: string; cards: number }[] = [
+  {
+    id: 'short',
+    label: 'Short (5 cards)',
+    description: '5 cards in quick, varied passes — great for a burst of recall.',
+    cards: 5,
+  },
+  {
+    id: 'standard',
+    label: 'Standard (10 cards)',
+    description: '10 cards over about 3 passes; mastered cards drop out.',
+    cards: 10,
+  },
+  {
+    id: 'clear',
+    label: 'Until All Clear',
+    description: 'Missed cards keep coming back until you answer every one correctly.',
+    cards: 0,
+  },
+];
+
+export function buildRound(pool: Card[], roundSize = 5, passNum = 0): Challenge[] {
   const roundCards = shuffle(pool).slice(0, roundSize);
   const others = pool.filter((c) => !roundCards.includes(c));
   const challenges: Challenge[] = [];
@@ -28,12 +49,29 @@ export function buildRound(pool: Card[], roundSize = 5): Challenge[] {
     const types: ChallengeType[] = ['flip', 'mc-text', 'flip', 'recall'];
     const hasImages = !!(card.frontImage || card.backImage);
     if (hasImages) types[i % types.length] = Math.random() < 0.5 ? 'mc-image-to-name' : 'mc-name-to-image';
-    challenges.push(buildChallenge(card, types[i % types.length], others.length >= 2 ? others : pool.filter((c) => c.id !== card.id)));
+    // On repeat passes vary the prompt layout: swap term/definition, or prefer
+    // recall-style prompts over flips so the same card is seen differently.
+    let type = types[i % types.length];
+    if (passNum > 0) {
+      const variants: ChallengeType[] = type === 'flip' ? ['recall', 'mc-text'] : ['flip', 'recall'];
+      type = variants[(passNum + i) % variants.length];
+    }
+    challenges.push(buildChallenge(card, type, others.length >= 2 ? others : pool.filter((c) => c.id !== card.id), passNum));
   });
   return challenges;
 }
 
-export function buildChallenge(card: Card, type: ChallengeType, distractorPool: Card[]): Challenge {
+function swapSides(card: Card): Card {
+  return { ...card, frontText: card.backText, backText: card.frontText, frontImage: card.backImage, backImage: card.frontImage };
+}
+
+export function buildChallenge(card: Card, type: ChallengeType, distractorPool: Card[], passNum = 0): Challenge {
+  // On repeat passes, alternate the orientation so the same card is tested
+  // from the other direction (term<->definition).
+  if (passNum % 2 === 1 && type !== 'mc-image-to-name' && type !== 'mc-name-to-image' && (card.backText || card.backImage)) {
+    card = swapSides(card);
+  }
+
   if (type === 'flip' || type === 'recall') {
     return { id: `${card.id}-${type}-${Date.now()}`, type, card, options: [], prompt: card.frontText || card.backText, promptImage: card.frontImage };
   }
