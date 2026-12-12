@@ -2,7 +2,7 @@ import { createClient } from '@supabase/supabase-js';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { Card, DailyStat, ProfileId, ReviewState, Settings } from './types';
 import { DEFAULT_SHEETS_CSV_URL } from './types';
-import { getAllCards, getAllStats, putDailyStats, putReviewStates, getSettings, saveSettings } from './db';
+import { getAllCards, getAllStats, putCards, putDailyStats, putReviewStates, getSettings, saveSettings } from './db';
 import { getActiveProfile, isProfileId } from './profile';
 
 export const DEFAULT_SUPABASE_URL =
@@ -103,9 +103,59 @@ export function normalizeCardsState(raw: unknown): Record<string, ReviewState> {
 
   const obj = raw as Record<string, unknown>;
   if (Array.isArray(obj.cards)) return normalizeCardsState(obj.cards);
+  if (obj.reviews && typeof obj.reviews === 'object' && !Array.isArray(obj.reviews)) {
+    return normalizeCardsState(obj.reviews);
+  }
 
   for (const [cardId, value] of Object.entries(obj)) {
     if (value && typeof value === 'object') out[cardId] = normalizeReviewState(value);
+  }
+  return out;
+}
+
+/**
+ * Extract the card CONTENT (deck/text/images/hint) stored alongside review
+ * states in `cards_state`, so a new device pulls the deck automatically.
+ */
+export function normalizeCardContents(raw: unknown): Card[] {
+  if (!raw || typeof raw !== 'object') return [];
+  const obj = raw as Record<string, unknown>;
+  const list = Array.isArray(raw) ? raw : Array.isArray(obj.cards) ? obj.cards : null;
+  if (!list) return [];
+
+  const out: Card[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const c = item as Record<string, unknown>;
+    const id = String(c.id ?? c.card_id ?? '').trim();
+    const frontText = String(c.frontText ?? c.front_text ?? '').trim();
+    const backText = String(c.backText ?? c.back_text ?? '').trim();
+    if (!id || (!frontText && !backText)) continue;
+    const now = Date.now();
+    out.push({
+      id,
+      deck: String(c.deck ?? '').trim() || 'General',
+      tags: Array.isArray(c.tags)
+        ? c.tags.map((t) => String(t)).filter(Boolean)
+        : String(c.tags ?? '')
+            .split(/[;|,]/)
+            .map((t) => t.trim())
+            .filter(Boolean),
+      frontText,
+      frontImage: c.frontImage ? String(c.frontImage) : c.front_image ? String(c.front_image) : undefined,
+      backText,
+      backImage: c.backImage ? String(c.backImage) : c.back_image ? String(c.back_image) : undefined,
+      hint: c.hint ? String(c.hint) : undefined,
+      strength: 0,
+      reviewCount: 0,
+      correctCount: 0,
+      ease: 2.5,
+      intervalDays: 0,
+      reps: 0,
+      dueAt: now,
+      createdAt: toMs(c.createdAt ?? c.created_at) ?? now,
+      updatedAt: toMs(c.updatedAt ?? c.updated_at) ?? now,
+    });
   }
   return out;
 }
@@ -247,6 +297,13 @@ export async function syncProgressWithSupabase(
     throw new Error(`Supabase fetch failed: ${error.message}`);
   }
 
+  // Pull card content first so a new device gets the deck itself, then read
+  // the (now complete) local set for the merge.
+  const remoteCards = normalizeCardContents(remoteRow?.cards_state);
+  if (remoteCards.length > 0) {
+    await putCards(remoteCards, profile);
+  }
+
   const localCards = await getAllCards(profile);
   const localReviews: Record<string, ReviewState> = {};
   for (const c of localCards) localReviews[c.id] = reviewFromCard(c);
@@ -300,7 +357,21 @@ export async function syncProgressWithSupabase(
   const payload: UserProgressRow = {
     user_id: profile,
     sheets_csv_url: sheetsCsvUrl || null,
-    cards_state: mergedReviews,
+    cards_state: {
+      reviews: mergedReviews,
+      cards: localCards.map((c) => ({
+        id: c.id,
+        deck: c.deck,
+        tags: c.tags,
+        frontText: c.frontText,
+        frontImage: c.frontImage ?? null,
+        backText: c.backText,
+        backImage: c.backImage ?? null,
+        hint: c.hint ?? null,
+        createdAt: c.createdAt,
+        updatedAt: c.updatedAt,
+      })),
+    },
     stats: mergedStats,
     xp,
     streak,

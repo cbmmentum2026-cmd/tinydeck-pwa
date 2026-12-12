@@ -39,6 +39,13 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
   const challenge = challenges[idx];
   const totalInRound = challenges.length;
 
+  // The round is rebuilt from the queue via useMemo keyed on roundNum; if the
+  // queue shrank between renders (or a round rebuilt empty), fall back to the
+  // session summary instead of rendering nothing.
+  useEffect(() => {
+    if (!finished && challenges.length === 0) setFinished(true);
+  }, [finished, challenges.length]);
+
   async function grade(correct: boolean) {
     if (answered !== null || !challenge || grading) return;
     setGrading(true);
@@ -114,7 +121,7 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
     }
   }, [finished, onSessionComplete]);
 
-  if (finished) {
+  if (finished || (!challenge && sessionStats.done > 0)) {
     return (
       <div className="min-h-screen bg-brand-50 flex flex-col items-center justify-center p-6 text-center">
         <div className="bg-white rounded-3xl shadow-xl p-8 w-full max-w-sm">
@@ -139,7 +146,7 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
     );
   }
 
-  if (!challenge) return null;
+  if (!challenge) return null; // defensive: empty start queue is handled by the caller
   const progress = ((idx + (answered !== null ? 1 : 0)) / Math.max(totalInRound, 1)) * 100;
 
   return (
@@ -171,7 +178,14 @@ export function StudySession({ cards, profile, onSessionComplete, onExit }: Prop
         )}
         {challenge.type === 'flip' && (
           <div className="flex-1 flex flex-col">
-            <FlipCard challenge={challenge} flipped={flipped || answered !== null} onFlip={() => setFlipped(true)} onGrade={grade} profile={profile} />
+            <FlipCard
+              challenge={challenge}
+              flipped={flipped || answered !== null}
+              onFlip={() => setFlipped(true)}
+              onGrade={grade}
+              profile={profile}
+              disabled={grading}
+            />
             {answered !== null && (
               <button
                 onClick={next}
@@ -313,11 +327,15 @@ function FlipCard({
   flipped,
   onFlip,
   onGrade,
+  profile,
+  disabled,
 }: {
   challenge: Challenge;
   flipped: boolean;
   onFlip: () => void;
   onGrade: (correct: boolean) => void;
+  profile?: ProfileId;
+  disabled?: boolean;
 }) {
   const card = challenge.card;
   return (
@@ -347,7 +365,7 @@ function FlipCard({
           </>
         )}
       </button>
-       {flipped && <FlipFooter onGrade={onGrade} disabled={grading} />}
+       {flipped && <FlipFooter onGrade={onGrade} disabled={disabled} />}
     </div>
   );
 }

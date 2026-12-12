@@ -60,13 +60,8 @@ export function openDb(): Promise<IDBDatabase> {
           db.createObjectStore('profileStats', { keyPath: 'key' });
         }
 
-        // Migration from v2 to v3: move legacy cards/images to CB profile store
-        if (oldVersion < 3) {
-          const txn = event.target?.transaction;
-          if (txn) {
-            // Migration will be handled in ensureMigrated() after DB opens
-          }
-        }
+        // Migration from v2 to v3 (legacy cards/images -> CB store) is handled
+        // in ensureMigrated() after the DB opens.
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);

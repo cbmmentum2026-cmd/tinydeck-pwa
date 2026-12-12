@@ -181,7 +181,11 @@ export default function App() {
   }
 
   async function switchProfile(next: ProfileId) {
-    if (next === activeProfileRef.current) return;
+    if (next === activeProfileRef.current) {
+      setShowProfilePicker(false);
+      sessionStorage.setItem('tinydeck.profileSelected', 'true');
+      return;
+    }
     setActiveProfile(next);
     activeProfileRef.current = next;
     setActiveProfileState(next);
